@@ -1,0 +1,23 @@
+# Python artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# Local state and temporary secrets (NEVER commit keys or state files)
+.oci_state/
+*.pem
+*.key
+*.pub
+.env
+.env.*
+launch-record*
+process.lock
+
+# OS / editor noise
+.DS_Store
+.idea/
+.vscode/
