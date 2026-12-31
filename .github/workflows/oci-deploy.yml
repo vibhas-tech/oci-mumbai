@@ -15,9 +15,13 @@ on:
         type: boolean
         default: false
       retry_window:
-        description: "Start a guarded 12-check live window (requires dry-run OFF and both activation flags)"
+        description: "Start automatic live retries until RUNNING (requires dry-run OFF and both activation flags)"
         type: boolean
         default: false
+      next_check:
+        description: "Next UTC epoch from the previous window. Leave empty to start."
+        type: string
+        default: ""
       reset_state:
         description: "Manually reset persistent lock (only when no active VM exists)"
         required: false
@@ -46,6 +50,8 @@ jobs:
     permissions:
       contents: write
     outputs:
+      keep_waiting: ${{ steps.run_deploy.outputs.keep_waiting }}
+      next_check: ${{ steps.run_deploy.outputs.next_check }}
       outcome: ${{ steps.run_deploy.outputs.outcome }}
       should_disable_workflow: ${{ steps.run_deploy.outputs.should_disable_workflow }}
     env:
@@ -82,6 +88,7 @@ jobs:
       - name: Check OCI every five minutes while waiting
         id: run_deploy
         env:
+          NEXT_CHECK: ${{ inputs.next_check }}
           RETRY_WINDOW: ${{ inputs.retry_window }}
           VERIFY_INTERVAL: ${{ inputs.verify_interval }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
@@ -99,6 +106,14 @@ jobs:
           checks=1
           if [[ ( "$GITHUB_EVENT_NAME" == schedule || ( "$RETRY_WINDOW" == true && "$INPUT_DRY_RUN" == false && "$INPUT_RESET_STATE" != true ) ) && "$DEPLOY_ENABLED" == true && "$FREE_TIER_CONFIRMED" == true ]]; then
             checks=12
+            if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch && -z "$NEXT_CHECK" ]]; then
+              checks=2
+            elif [[ -n "$NEXT_CHECK" ]]; then
+              [[ "$NEXT_CHECK" =~ ^[0-9]{10}$ ]] || exit 2
+              wait_for=$((10#$NEXT_CHECK - $(date +%s)))
+              if (( wait_for > 300 )); then exit 2; fi
+              if (( wait_for > 0 )); then sleep "$wait_for"; fi
+            fi
           elif [[ "$INPUT_DRY_RUN" == true && "$INPUT_RESET_STATE" != true && "$VERIFY_INTERVAL" == true ]]; then
             checks=3
           fi
@@ -110,6 +125,34 @@ jobs:
             python -m src.deploy --sync-git --state-dir "$RUNNER_TEMP/oci-state-$i" --repo-dir "$GITHUB_WORKSPACE" --github-output "$result" "${ARGS[@]}"
             outcome=$(sed -n 's/^outcome=//p' "$result")
             echo "Check $i finished: $outcome"
+            if [[ "$outcome" == pending_work_request && ( "$i" == 1 || "$i" == "$checks" ) ]]; then
+              python - <<'PY' || echo "Additional read-only diagnostics unavailable. Lock retained."
+          import oci
+          from datetime import datetime, timezone
+          from src.config import load_runtime_config, build_in_memory_oci_config
+          def inspect():
+              cfg = load_runtime_config()
+              auth = build_in_memory_oci_config(cfg)
+              wr = oci.work_requests.WorkRequestClient(auth)
+              compute = oci.core.ComputeClient(auth)
+              all_items = oci.pagination.list_call_get_all_results
+              vms = all_items(compute.list_instances, compartment_id=cfg.compartment_ocid).data
+              print("Active A1 states:", [v.lifecycle_state for v in vms if v.shape == "VM.Standard.A1.Flex" and v.lifecycle_state != "TERMINATED"])
+              for req in wr.list_work_requests(compartment_id=cfg.compartment_ocid, limit=50).data:
+                  op = str(req.operation_type).upper()
+                  if req.status not in ("ACCEPTED", "IN_PROGRESS") or not ("LAUNCH" in op or "INSTANCE" in op):
+                      continue
+                  d = wr.get_work_request(req.id).data
+                  age = int((datetime.now(timezone.utc) - req.time_accepted).total_seconds()/60)
+                  print("Request:", op, "age_minutes:", age, "current:", d.status, "started:", bool(d.time_started), "progress:", d.percent_complete, "resources:", len(d.resources or []))
+                  errors = wr.list_work_request_errors(req.id).data
+                  print("OCI error count:", len(errors), "capacity error:", any("out of capacity" in str(e.message).lower() for e in errors))
+          try:
+              inspect()
+          except Exception as exc:
+              print("Read-only diagnostics incomplete:", type(exc).__name__)
+          PY
+            fi
             case "$outcome" in
               pending_work_request|out_of_capacity|monitoring_provisioning|provisioning_started|dry_run_passed) ;;
               *) break ;;
@@ -120,6 +163,10 @@ jobs:
             fi
           done
           cat "$result" >> "$GITHUB_OUTPUT"
+          if (( checks > 1 && i > checks )) && [[ "$INPUT_DRY_RUN" != true && "$INPUT_RESET_STATE" != true && "$outcome" != dry_run_passed ]]; then
+            echo "keep_waiting=true" >> "$GITHUB_OUTPUT"
+            echo "next_check=$((started + 300))" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Validate email route or notify on first RUNNING outcome
         if: >-
@@ -181,6 +228,30 @@ jobs:
               print('::error::OCI notification check failed: ' + type(exc).__name__, getattr(exc, 'status', ''))
               raise SystemExit(1)
           PY
+
+  continue_waiting:
+    name: Queue next window only while OCI is waiting
+    needs: deploy
+    if: >-
+      success() && needs.deploy.outputs.keep_waiting == 'true' &&
+      needs.deploy.outputs.should_disable_workflow == 'false' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      vars.DEPLOY_ENABLED == 'true' && vars.FREE_TIER_CONFIRMED == 'true' &&
+      github.event.repository.private == false &&
+      (github.event_name == 'schedule' || (inputs.retry_window && !inputs.dry_run && !inputs.reset_state))
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      NEXT: ${{ needs.deploy.outputs.next_check }}
+    steps:
+      - name: Dispatch one serialized successor with the next due time
+        run: |
+          set -euo pipefail
+          [[ "$NEXT" =~ ^[0-9]{10}$ ]]
+          gh workflow run oci-deploy.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f dry_run=false -f retry_window=true -f next_check="$NEXT"
 
   disable_workflow:
     name: Disable Scheduled Deployment After RUNNING
