@@ -26,7 +26,7 @@ GitHub Actions checks Oracle Cloud Mumbai for an Always Free `VM.Standard.A1.Fle
 
 ## Project Structure
 
-- [.github/workflows/oci-deploy.yml](.github/workflows/oci-deploy.yml) — Scheduled (`2-59/5 * * * *`) & manual deployment workflow + minimal-permission disable job
+- [.github/workflows/oci-deploy.yml](.github/workflows/oci-deploy.yml) — Scheduled (`3,8,13,18,23,28,33,38,43,48,53,58 * * * *`) & manual deployment workflow + minimal-permission disable job
 - [.github/workflows/tests.yml](.github/workflows/tests.yml) — Manual CI runner for mocked unit & security tests
 - [src/config.py](src/config.py) — Secret/variable validation, strict Always Free bounds, in-memory OCI config (`key_content`), log sanitization
 - [src/guards.py](src/guards.py) — Default-branch trust checks, activation gates, instance/work-request/storage/rate-limit guards
