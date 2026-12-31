@@ -56,10 +56,7 @@ def verify_trusted_execution(environ: Mapping[str, str] | None = None) -> None:
 def verify_activation_gates(cfg: RuntimeConfig, *, dry_run_requested: bool) -> str:
     """Determine execution mode ('dry_run', 'standby', or 'deploy') from gates."""
     if dry_run_requested:
-        if not cfg.free_tier_confirmed:
-            raise GuardError(
-                "FREE_TIER_CONFIRMED must be set to 'true' after verifying OCI Always Free eligibility."
-            )
+        # Validation only. Live deployments still require both gates below.
         return "dry_run"
     if not cfg.deploy_enabled:
         return "standby"
