@@ -9,7 +9,8 @@ GitHub Actions checks Oracle Cloud Mumbai for an Always Free `VM.Standard.A1.Fle
 
 - **Retry timing** — Each enabled scheduled job runs up to 12 guarded checks at five-minute intervals. The workflow serializes jobs. Each check reads the state again and submits at most one launch. A pending launch blocks duplicate submissions. A running VM ends the window. Cancel the current run as well as disabling the workflow to stop immediately.
 - **Verify timing** — Run the workflow with dry-run checked and verify_interval checked. Compare the three UTC timestamps in the job log. This tests the timer without creating a VM.
-- **Delayed schedule** — If there is no scheduled run, check for active runs first. To start one live window manually, enable retry_window with dry-run off and reset_state off. Both repository activation flags must be true. Future windows still depend on GitHub scheduling.
+- **Automatic continuation** — To start, check for active runs, enable retry_window, leave next_check empty, and keep dry-run and reset_state off. Both activation flags must be true. The first manual window checks twice. While Oracle is pending, provisioning or out of capacity, GitHub queues a successor on the default branch with the next due time. Subsequent windows run up to 12 checks. The regular schedule remains a fallback. Queue delays and GitHub outages can create gaps.
+- **Pending request** — Check the log for age, progress, active A1 states and error count. A pending operation does not confirm capacity. The workflow checks again without resubmitting an unresolved launch. Fatal errors stop the chain. To pause, set DEPLOY_ENABLED to false and cancel any active or queued runs.
 - **Exact Always Free OCI Target:**
   - Region: `ap-mumbai-1` (Mumbai AD-1, home region verified)
   - Instance: `vibhas-whatsapp-server` (`VM.Standard.A1.Flex`, `2` OCPU, `12` GB RAM, On-demand, Oracle default fault domain, burstable disabled)
