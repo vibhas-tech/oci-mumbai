@@ -184,6 +184,13 @@ class ConfigAndTrustTests(unittest.TestCase):
 
 
 class SingleAttemptDeployTests(unittest.TestCase):
+    def setUp(self):
+        # Fixtures return a single page with .data, not OCI Response objects.
+        self.enterContext(patch.object(
+            oci.pagination, "list_call_get_all_results",
+            new=lambda fn, **kwargs: fn(**kwargs),
+        ))
+
     def test_standby_when_deploy_disabled_by_default(self):
         with TemporaryDirectory() as tmp:
             store = deployment_state.DeploymentStateStore(Path(tmp))
