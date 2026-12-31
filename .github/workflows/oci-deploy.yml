@@ -89,7 +89,9 @@ jobs:
           python -m src.deploy "${ARGS[@]}"
 
       - name: Validate email route or notify on first RUNNING outcome
-        if: steps.run_deploy.outputs.outcome == 'running' || steps.run_deploy.outputs.outcome == 'dry_run_passed'
+        if: >-
+          !cancelled() && (steps.run_deploy.outputs.outcome == 'running' ||
+          (github.event_name == 'workflow_dispatch' && inputs.dry_run == true))
         continue-on-error: ${{ steps.run_deploy.outputs.outcome == 'running' }}
         env:
           RESULT: ${{ steps.run_deploy.outputs.outcome }}
@@ -111,8 +113,17 @@ jobs:
               active = [s for s in subs if s.lifecycle_state == 'ACTIVE']
               if len(active) != 1 or active[0].protocol.upper() != 'EMAIL':
                   raise ValueError('Expected one confirmed email subscription')
-              if os.environ['RESULT'] == 'dry_run_passed':
+              if os.environ['RESULT'] != 'running':
                   print('OCI Notifications verified: one active email subscriber. No email sent.')
+                  from datetime import datetime, timezone
+                  wr = oci.work_requests.WorkRequestClient(auth)
+                  requests = wr.list_work_requests(compartment_id=cfg.compartment_ocid, limit=50).data
+                  for item in requests:
+                      op = str(item.operation_type).upper()
+                      if item.status in ('ACCEPTED', 'IN_PROGRESS') and ('LAUNCH' in op or 'INSTANCE' in op):
+                          minutes = int((datetime.now(timezone.utc) - item.time_accepted).total_seconds() / 60)
+                          print('Pending operation:', op, item.status, 'age (min):', minutes,
+                                'resources:', len(item.resources or []))
                   return
               compute = oci.core.ComputeClient(auth)
               instances = pages(compute.list_instances, compartment_id=cfg.compartment_ocid).data
@@ -129,7 +140,7 @@ jobs:
           try:
               notify()
           except Exception as exc:
-              print('::error::OCI notification check failed: ' + type(exc).__name__)
+              print('::error::OCI notification check failed: ' + type(exc).__name__, getattr(exc, 'status', ''))
               raise SystemExit(1)
           PY
 
