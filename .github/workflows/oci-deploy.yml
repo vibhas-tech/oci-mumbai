@@ -2,7 +2,7 @@ name: VIBHAS OCI Auto Deploy
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    - cron: "2-59/5 * * * *"
   workflow_dispatch:
     inputs:
       dry_run:
@@ -87,6 +87,51 @@ jobs:
             ARGS+=(--reset-state --confirm-reset "${INPUT_CONFIRM_RESET}")
           fi
           python -m src.deploy "${ARGS[@]}"
+
+      - name: Validate email route or notify on first RUNNING outcome
+        if: steps.run_deploy.outputs.outcome == 'running' || steps.run_deploy.outputs.outcome == 'dry_run_passed'
+        continue-on-error: ${{ steps.run_deploy.outputs.outcome == 'running' }}
+        env:
+          RESULT: ${{ steps.run_deploy.outputs.outcome }}
+        run: |
+          python - <<'PY'
+          import os
+          import oci
+          from src.config import load_runtime_config, build_in_memory_oci_config
+
+          def notify():
+              cfg = load_runtime_config()
+              auth = build_in_memory_oci_config(cfg)
+              control = oci.ons.NotificationControlPlaneClient(auth)
+              data = oci.ons.NotificationDataPlaneClient(auth)
+              pages = oci.pagination.list_call_get_all_results
+              topics = pages(control.list_topics, compartment_id=cfg.compartment_ocid).data
+              topic, = [t for t in topics if t.name == 'vibhas-oci-ready' and t.lifecycle_state == 'ACTIVE']
+              subs = pages(data.list_subscriptions, compartment_id=cfg.compartment_ocid, topic_id=topic.topic_id).data
+              active = [s for s in subs if s.lifecycle_state == 'ACTIVE']
+              if len(active) != 1 or active[0].protocol.upper() != 'EMAIL':
+                  raise ValueError('Expected one confirmed email subscription')
+              if os.environ['RESULT'] == 'dry_run_passed':
+                  print('OCI Notifications verified: one active email subscriber. No email sent.')
+                  return
+              compute = oci.core.ComputeClient(auth)
+              instances = pages(compute.list_instances, compartment_id=cfg.compartment_ocid).data
+              if not any(i.display_name == cfg.instance_name and i.shape == 'VM.Standard.A1.Flex'
+                         and i.lifecycle_state == 'RUNNING' for i in instances):
+                  raise ValueError('Target not running')
+              details = oci.ons.models.MessageDetails(
+                  title='VIBHAS TECH - Oracle Mumbai server is running',
+                  body='vibhas-whatsapp-server is RUNNING in Mumbai. New launch attempts are locked. '
+                       'Check Compute > Instances in Oracle Cloud for connection details. '
+                       'https://cloud.oracle.com/compute/instances?region=ap-mumbai-1')
+              data.publish_message(topic.topic_id, details, retry_strategy=oci.retry.NoneRetryStrategy())
+              print('OCI accepted the server readiness email.')
+          try:
+              notify()
+          except Exception as exc:
+              print('::error::OCI notification check failed: ' + type(exc).__name__)
+              raise SystemExit(1)
+          PY
 
   disable_workflow:
     name: Disable Scheduled Deployment After RUNNING
