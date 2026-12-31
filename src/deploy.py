@@ -389,7 +389,17 @@ def execute_single_run(
                 else f"Launch accepted (state={lifecycle_state}). Persistent lock active; next run will monitor until RUNNING."
             ),
         )
-    except (ConfigError, PendingWorkRequestError, GuardError) as exc:
+    except PendingWorkRequestError as exc:
+        # A launch may still be in flight even if no instance is visible yet.
+        # Keep the existing lock, never resubmit and recheck on the next tick.
+        return DeployResult(
+            outcome="pending_work_request",
+            should_disable_workflow=False,
+            exit_code=1 if reset_requested else 0,
+            state_changed=False,
+            message=f"{exc} Waiting for OCI; recheck on the next schedule. No launch submitted.",
+        )
+    except (ConfigError, GuardError) as exc:
         return DeployResult(
             outcome="stopped_safely",
             should_disable_workflow=False,
