@@ -347,19 +347,24 @@ class SingleAttemptDeployTests(unittest.TestCase):
                 clients.compute.launch_instance.assert_not_called()
 
     def test_pending_work_request_blocks_duplicate_launch(self):
-        clients = make_mock_clients(
-            work_requests=[SimpleNamespace(status="IN_PROGRESS", operation_type="LAUNCH_INSTANCE")]
-        )
-        with TemporaryDirectory() as tmp:
-            store = deployment_state.DeploymentStateStore(Path(tmp))
-            res = deploy.execute_single_run(
-                environ=MOCK_ENV,
-                state_store=store,
-                clients_factory=lambda _c: clients,
-            )
-            self.assertEqual(res.outcome, "stopped_safely")
-            self.assertEqual(res.exit_code, 1)
-            clients.compute.launch_instance.assert_not_called()
+        for status in ("ACCEPTED", "IN_PROGRESS"):
+            for dry_run in (False, True):
+                with self.subTest(status=status, dry_run=dry_run), TemporaryDirectory() as tmp:
+                    clients = make_mock_clients(
+                        work_requests=[SimpleNamespace(status=status, operation_type="LAUNCHINSTANCE")]
+                    )
+                    store = deployment_state.DeploymentStateStore(Path(tmp))
+                    res = deploy.execute_single_run(
+                        environ=MOCK_ENV,
+                        state_store=store,
+                        dry_run_requested=dry_run,
+                        clients_factory=lambda _c: clients,
+                    )
+                    self.assertEqual(res.outcome, "pending_work_request")
+                    self.assertEqual(res.exit_code, 0)
+                    self.assertFalse(res.state_changed)
+                    self.assertFalse(res.should_disable_workflow)
+                    clients.compute.launch_instance.assert_not_called()
 
     def test_free_tier_storage_quota_exceeded_stops_safely(self):
         clients = make_mock_clients(
