@@ -202,6 +202,26 @@ class SingleAttemptDeployTests(unittest.TestCase):
             self.assertEqual(res.exit_code, 0)
             self.assertFalse(res.should_disable_workflow)
 
+    def test_unconfirmed_account_can_only_validate(self):
+        clients = make_mock_clients()
+        with TemporaryDirectory() as tmp:
+            store = deployment_state.DeploymentStateStore(Path(tmp))
+            for enabled, dry, expected in [
+                ("false", True, "dry_run_passed"),
+                ("true", False, "stopped_safely"),
+            ]:
+                with self.subTest(enabled=enabled, dry=dry):
+                    result = deploy.execute_single_run(
+                        environ=dict(MOCK_ENV, DEPLOY_ENABLED=enabled, FREE_TIER_CONFIRMED="false"),
+                        state_store=store,
+                        dry_run_requested=dry,
+                        clients_factory=lambda _c: clients,
+                    )
+                    self.assertEqual(result.outcome, expected)
+                    self.assertFalse(result.state_changed)
+                    self.assertFalse(result.should_disable_workflow)
+                    clients.compute.launch_instance.assert_not_called()
+
     def test_dry_run_validates_without_launching(self):
         clients = make_mock_clients()
         with TemporaryDirectory() as tmp:
