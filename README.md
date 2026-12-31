@@ -1,13 +1,15 @@
 # VIBHAS TECH — OCI Mumbai Always Free Auto-Deploy (`vibhas-oci-auto-deploy`)
 
-Automated, serverless Oracle Cloud Infrastructure (OCI) Always Free (`VM.Standard.A1.Flex`) deployment on **GitHub Actions** (`ubuntu-latest`), retrying every `5` minutes (`*/5 * * * *`) until Mumbai capacity is available—with no MacBook required.
+GitHub Actions checks Oracle Cloud Mumbai for an Always Free `VM.Standard.A1.Flex` server without requiring your laptop. GitHub can delay or skip cron events. Check the deployment job logs for actual check times.
 
 > [!NOTE]
 > **Safe by Default:** Scheduled runs stay in standby (`DEPLOY_ENABLED=false`) until you configure GitHub Secrets, confirm Free Tier eligibility (`FREE_TIER_CONFIRMED=true`), and explicitly set `DEPLOY_ENABLED=true`. Never upload your WhatsApp application or private keys to this public repository.
 
 ## Architecture & Guarantees
 
-- **Single-attempt stateless cron runs:** Every 5-minute run validates guards, makes **at most one** `launch_instance` call, and exits immediately (no infinite loops or `sleep()`).
+- **Retry timing** — Each enabled scheduled job runs up to 12 guarded checks at five-minute intervals. The workflow serializes jobs. Each check reads the state again and submits at most one launch. A pending launch blocks duplicate submissions. A running VM ends the window. Cancel the current run as well as disabling the workflow to stop immediately.
+- **Verify timing** — Run the workflow with dry-run checked and verify_interval checked. Compare the three UTC timestamps in the job log. This tests the timer without creating a VM.
+- **Delayed schedule** — If there is no scheduled run, check for active runs first. To start one live window manually, enable retry_window with dry-run off and reset_state off. Both repository activation flags must be true. Future windows still depend on GitHub scheduling.
 - **Exact Always Free OCI Target:**
   - Region: `ap-mumbai-1` (Mumbai AD-1, home region verified)
   - Instance: `vibhas-whatsapp-server` (`VM.Standard.A1.Flex`, `2` OCPU, `12` GB RAM, On-demand, Oracle default fault domain, burstable disabled)
@@ -24,7 +26,7 @@ Automated, serverless Oracle Cloud Infrastructure (OCI) Always Free (`VM.Standar
 
 ## Project Structure
 
-- [.github/workflows/oci-deploy.yml](.github/workflows/oci-deploy.yml) — Scheduled (`*/5 * * * *`) & manual deployment workflow + minimal-permission disable job
+- [.github/workflows/oci-deploy.yml](.github/workflows/oci-deploy.yml) — Scheduled (`2-59/5 * * * *`) & manual deployment workflow + minimal-permission disable job
 - [.github/workflows/tests.yml](.github/workflows/tests.yml) — Manual CI runner for mocked unit & security tests
 - [src/config.py](src/config.py) — Secret/variable validation, strict Always Free bounds, in-memory OCI config (`key_content`), log sanitization
 - [src/guards.py](src/guards.py) — Default-branch trust checks, activation gates, instance/work-request/storage/rate-limit guards
