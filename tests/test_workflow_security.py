@@ -31,7 +31,7 @@ class WorkflowSecurityTests(unittest.TestCase):
         data = load_yaml(ROOT / ".github/workflows/oci-deploy.yml")
         on_section = data.get("on") or data.get(True) or data.get("true")
 
-        self.assertEqual(on_section["schedule"], [{"cron": "*/5 * * * *"}])
+        self.assertEqual(on_section["schedule"], [{"cron": "2-59/5 * * * *"}])
         self.assertIn("workflow_dispatch", on_section)
         self.assertNotIn("pull_request", on_section)
         self.assertNotIn("pull_request_target", on_section)
