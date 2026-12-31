@@ -1,4 +1,4 @@
-# Python artifacts
+# Python bytecode, virtualenvs, and test caches
 __pycache__/
 *.py[cod]
 *$py.class
@@ -7,17 +7,31 @@ __pycache__/
 venv/
 env/
 
-# Local state and temporary secrets (NEVER commit keys or state files)
-.oci_state/
+# Private keys, OCI configs, and SSH keypairs (STRICT)
 *.pem
 *.key
+*.p8
+*.ppk
 *.pub
+id_rsa*
+id_ed25519*
+id_ecdsa*
+.oci/
+oci_config*
+config
 .env
 .env.*
+
+# Persistent or local state artifacts
+.oci_state/
+deployment-state.json
 launch-record*
 process.lock
+*.log
 
-# OS / editor noise
+# OS and IDE files
 .DS_Store
+.AppleDouble
+.LSOverride
 .idea/
 .vscode/

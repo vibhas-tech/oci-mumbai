@@ -1,0 +1,118 @@
+name: VIBHAS OCI Auto Deploy
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Dry-run validation only (true = check config & OCI without launching)"
+        required: false
+        default: true
+        type: boolean
+      reset_state:
+        description: "Manually reset persistent lock (only when no active VM exists)"
+        required: false
+        default: false
+        type: boolean
+      confirm_reset:
+        description: "Type RESET to confirm manual persistent state reset"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: vibhas-oci-auto-deploy
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  deploy:
+    name: Single OCI Provisioning Attempt
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      outcome: ${{ steps.run_deploy.outputs.outcome }}
+      should_disable_workflow: ${{ steps.run_deploy.outputs.should_disable_workflow }}
+    env:
+      OCI_USER_OCID: ${{ secrets.OCI_USER_OCID }}
+      OCI_TENANCY_OCID: ${{ secrets.OCI_TENANCY_OCID }}
+      OCI_COMPARTMENT_OCID: ${{ secrets.OCI_COMPARTMENT_OCID }}
+      OCI_FINGERPRINT: ${{ secrets.OCI_FINGERPRINT }}
+      OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+      OCI_SUBNET_OCID: ${{ secrets.OCI_SUBNET_OCID }}
+      OCI_SSH_PUBLIC_KEY: ${{ secrets.OCI_SSH_PUBLIC_KEY }}
+      OCI_REGION: ${{ vars.OCI_REGION || 'ap-mumbai-1' }}
+      OCI_INSTANCE_NAME: ${{ vars.OCI_INSTANCE_NAME || 'vibhas-whatsapp-server' }}
+      OCI_OCPUS: ${{ vars.OCI_OCPUS || '2' }}
+      OCI_MEMORY_GB: ${{ vars.OCI_MEMORY_GB || '12' }}
+      OCI_BOOT_VOLUME_GB: ${{ vars.OCI_BOOT_VOLUME_GB || '50' }}
+      DEPLOY_ENABLED: ${{ vars.DEPLOY_ENABLED || 'false' }}
+      FREE_TIER_CONFIRMED: ${{ vars.FREE_TIER_CONFIRMED || 'false' }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout trusted default branch
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: python -m pip install --no-cache-dir -r requirements.txt
+
+      - name: Run single OCI check or launch attempt
+        id: run_deploy
+        env:
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_RESET_STATE: ${{ inputs.reset_state }}
+          INPUT_CONFIRM_RESET: ${{ inputs.confirm_reset }}
+        run: |
+          set -euo pipefail
+          ARGS=(--sync-git --state-dir "${RUNNER_TEMP}/oci-state" --repo-dir "${GITHUB_WORKSPACE}")
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_DRY_RUN}" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ] && [ "${INPUT_RESET_STATE}" = "true" ]; then
+            ARGS+=(--reset-state --confirm-reset "${INPUT_CONFIRM_RESET}")
+          fi
+          python -m src.deploy "${ARGS[@]}"
+
+  disable_workflow:
+    name: Disable Scheduled Deployment After RUNNING
+    needs: deploy
+    if: >-
+      !cancelled() &&
+      needs.deploy.result == 'success' &&
+      needs.deploy.outputs.should_disable_workflow == 'true' &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Disable scheduled workflow via GitHub REST API
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl --fail-with-body -sS -X PUT \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${GH_TOKEN}" \
+            -H "X-GitHub-Api-Version: 2022-11-28" \
+            "${GITHUB_API_URL}/repos/${GITHUB_REPOSITORY}/actions/workflows/oci-deploy.yml/disable"
+          {
+            echo "### Scheduled Automation Disabled"
+            echo "- Workflow \`oci-deploy.yml\` was disabled automatically via GitHub REST API because the instance reached \`RUNNING\`."
+            echo "- Persistent \`oci-state\` lock also remains active to prevent duplicate launches."
+          } >> "${GITHUB_STEP_SUMMARY}"

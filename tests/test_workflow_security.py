@@ -1,0 +1,115 @@
+"""Workflow YAML security, pinned commit SHA, concurrency, and secret hygiene tests."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def load_yaml(path: Path) -> dict:
+    try:
+        import yaml  # type: ignore
+
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except ImportError:
+        proc = subprocess.run(
+            ["ruby", "-ryaml", "-rjson", "-e", "puts JSON.generate(YAML.load_file(ARGV[0]))", str(path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(proc.stdout)
+
+
+class WorkflowSecurityTests(unittest.TestCase):
+    def test_oci_deploy_workflow_triggers_concurrency_and_permissions(self):
+        data = load_yaml(ROOT / ".github/workflows/oci-deploy.yml")
+        on_section = data.get("on") or data.get(True) or data.get("true")
+
+        self.assertEqual(on_section["schedule"], [{"cron": "*/5 * * * *"}])
+        self.assertIn("workflow_dispatch", on_section)
+        self.assertNotIn("pull_request", on_section)
+        self.assertNotIn("pull_request_target", on_section)
+
+        self.assertEqual(data["concurrency"]["group"], "vibhas-oci-auto-deploy")
+        self.assertFalse(data["concurrency"]["cancel-in-progress"])
+        self.assertEqual(data["permissions"], {})
+
+        deploy_job = data["jobs"]["deploy"]
+        self.assertEqual(deploy_job["runs-on"], "ubuntu-latest")
+        self.assertEqual(deploy_job["permissions"], {"contents": "write"})
+        self.assertIn("default_branch", deploy_job["if"])
+
+        disable_job = data["jobs"]["disable_workflow"]
+        self.assertEqual(disable_job["runs-on"], "ubuntu-latest")
+        self.assertEqual(disable_job["permissions"], {"actions": "write"})
+        self.assertEqual(disable_job["needs"], "deploy")
+        self.assertIn("should_disable_workflow == 'true'", disable_job["if"])
+
+    def test_all_external_actions_pinned_to_40_char_shas(self):
+        for wf_path in (ROOT / ".github/workflows").glob("*.yml"):
+            data = load_yaml(wf_path)
+            for job in data["jobs"].values():
+                for step in job["steps"]:
+                    uses = step.get("uses")
+                    if uses:
+                        self.assertRegex(
+                            uses,
+                            r"^[a-zA-Z0-9_.-]+/[a-zA-Z0-9_.-]+@[0-9a-f]{40}$",
+                            f"Unpinned external action '{uses}' in {wf_path}",
+                        )
+
+    def test_secrets_and_variables_referenced_in_workflow(self):
+        raw = (ROOT / ".github/workflows/oci-deploy.yml").read_text(encoding="utf-8")
+        for secret_name in (
+            "OCI_USER_OCID",
+            "OCI_TENANCY_OCID",
+            "OCI_COMPARTMENT_OCID",
+            "OCI_FINGERPRINT",
+            "OCI_PRIVATE_KEY",
+            "OCI_SUBNET_OCID",
+            "OCI_SSH_PUBLIC_KEY",
+        ):
+            self.assertIn(f"secrets.{secret_name}", raw)
+        for var_name in (
+            "OCI_REGION",
+            "OCI_INSTANCE_NAME",
+            "OCI_OCPUS",
+            "OCI_MEMORY_GB",
+            "OCI_BOOT_VOLUME_GB",
+            "DEPLOY_ENABLED",
+            "FREE_TIER_CONFIRMED",
+        ):
+            self.assertIn(f"vars.{var_name}", raw)
+
+    def test_no_real_secrets_or_keys_in_workspace(self):
+        for path in ROOT.rglob("*"):
+            if not path.is_file() or ".git" in path.parts or "__pycache__" in path.parts:
+                continue
+            content = path.read_text(encoding="utf-8", errors="ignore")
+            if path.name != "test_oci_deploy.py":
+                self.assertIsNone(
+                    re.search(r"-----BEGIN (RSA |EC |OPENSSH )?PRIVATE KEY-----\s+[A-Za-z0-9+/=]{16,}", content),
+                    f"Private key material found in {path}",
+                )
+            for match in re.finditer(r"ocid1\.[a-z0-9_]+\.[a-z0-9_.-]+", content, re.I):
+                val = match.group(0)
+                self.assertTrue(
+                    "example" in val or "mock" in val,
+                    f"Non-placeholder OCID found in {path}",
+                )
+            for match in re.finditer(r"([0-9a-fA-F]{2}:){15}[0-9a-fA-F]{2}", content):
+                self.assertEqual(
+                    match.group(0).lower(),
+                    "aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99",
+                    f"Real fingerprint found in {path}",
+                )
+
+
+if __name__ == "__main__":
+    unittest.main()
