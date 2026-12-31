@@ -149,6 +149,26 @@ def execute_single_run(
         clients: OciClients = clients_factory(cfg)
         resources = discover_target_resources(clients, cfg)
 
+        if mode == "dry_run":
+            # Read-only checks must precede lock updates, resets and provisioning.
+            find_active_instance(clients.compute, cfg)
+            check_pending_work_requests(clients.work_requests, cfg.compartment_ocid)
+            used_gb = check_storage_allowance(
+                clients.blockstorage, cfg, resources.availability_domain
+            )
+            return DeployResult(
+                outcome="dry_run_passed",
+                should_disable_workflow=False,
+                exit_code=0,
+                state_changed=False,
+                message=(
+                    f"[DRY-RUN] Verified {EXPECTED_REGION} ({resources.availability_domain}), "
+                    f"VCN '{resources.vcn_name}', subnet '{resources.subnet_name}', "
+                    f"image '{resources.image_name}', storage used={used_gb} GB. "
+                    "No launch_instance call was made."
+                ),
+            )
+
         if reset_requested:
             if confirm_reset.strip() != "RESET":
                 raise GuardError("Manual state reset requires confirm_reset='RESET'.")
@@ -258,20 +278,6 @@ def execute_single_run(
         used_gb = check_storage_allowance(
             clients.blockstorage, cfg, resources.availability_domain
         )
-
-        if mode == "dry_run":
-            return DeployResult(
-                outcome="dry_run_passed",
-                should_disable_workflow=False,
-                exit_code=0,
-                state_changed=False,
-                message=(
-                    f"[DRY-RUN] Verified {EXPECTED_REGION} ({resources.availability_domain}), "
-                    f"VCN '{resources.vcn_name}', subnet '{resources.subnet_name}', "
-                    f"image '{resources.image_name}', storage used={used_gb} GB. "
-                    "No launch_instance call was made."
-                ),
-            )
 
         details = build_launch_details(cfg, resources)
         token, token_ts = _select_idempotent_token(state, now=now)
