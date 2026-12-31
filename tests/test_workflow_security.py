@@ -31,8 +31,18 @@ class WorkflowSecurityTests(unittest.TestCase):
         data = load_yaml(ROOT / ".github/workflows/oci-deploy.yml")
         on_section = data.get("on") or data.get(True) or data.get("true")
 
-        self.assertEqual(on_section["schedule"], [{"cron": "2-59/5 * * * *"}])
+        self.assertEqual(on_section["schedule"], [{"cron": "3,8,13,18,23,28,33,38,43,48,53,58 * * * *"}])
         self.assertIn("workflow_dispatch", on_section)
+        steps = data["jobs"]["deploy"]["steps"]
+        timer = next(s for s in steps if s.get("id") == "run_deploy")["run"]
+        self.assertIn("started + 300", timer)
+        self.assertIn("checks=12", timer)
+        self.assertIn("checks=3", timer)
+        self.assertIn('"$INPUT_DRY_RUN" == true', timer)
+        self.assertIn('"$FREE_TIER_CONFIRMED" == true', timer)
+        self.assertIn('"$DEPLOY_ENABLED" == true', timer)
+        self.assertIn("pending_work_request|out_of_capacity", timer)
+        self.assertIn("*) break", timer)
         self.assertNotIn("pull_request", on_section)
         self.assertNotIn("pull_request_target", on_section)
 
