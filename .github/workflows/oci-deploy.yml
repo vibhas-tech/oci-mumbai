@@ -122,8 +122,13 @@ jobs:
                       op = str(item.operation_type).upper()
                       if item.status in ('ACCEPTED', 'IN_PROGRESS') and ('LAUNCH' in op or 'INSTANCE' in op):
                           minutes = int((datetime.now(timezone.utc) - item.time_accepted).total_seconds() / 60)
-                          print('Pending operation:', op, item.status, 'age (min):', minutes,
-                                'resources:', len(item.resources or []))
+                          print('Pending operation:', op, item.status, 'age (min):', minutes)
+                          detail = wr.get_work_request(item.id).data
+                          print('Current status:', detail.status, 'resource types:',
+                                [r.entity_type for r in detail.resources or []])
+                          errors = wr.list_work_request_errors(item.id).data
+                          print('Error count:', len(errors), 'capacity rejection:',
+                                any('out of capacity' in str(e.message).lower() for e in errors))
                   return
               compute = oci.core.ComputeClient(auth)
               instances = pages(compute.list_instances, compartment_id=cfg.compartment_ocid).data
