@@ -61,6 +61,50 @@ class WorkflowSecurityTests(unittest.TestCase):
         self.assertEqual(disable_job["needs"], "deploy")
         self.assertIn("should_disable_workflow == 'true'", disable_job["if"])
 
+    def test_live_window_handoff_and_stop(self):
+        import tempfile
+        data = load_yaml(ROOT / ".github/workflows/oci-deploy.yml")
+        job = data["jobs"]["continue_waiting"]
+        self.assertEqual(job["permissions"], {"actions": "write"})
+        self.assertIn("keep_waiting == 'true'", job["if"])
+        self.assertIn("!inputs.dry_run", job["if"])
+        self.assertIn("!inputs.reset_state", job["if"])
+        self.assertIn('next_check="$NEXT"', job["steps"][0]["run"])
+        script = next(s["run"] for s in data["jobs"]["deploy"]["steps"]
+                      if s.get("id") == "run_deploy")
+        # Exercise the real timing loop with no credentials, network or waits.
+        stub = r"""
+        sleep() { echo "pause $1"; }
+        python() {
+          if [[ "$1" == - ]]; then cat >/dev/null; return; fi
+          while [[ "$1" != --github-output ]]; do shift; done
+          printf 'outcome=%s\nshould_disable_workflow=%s\n' "$MOCK" "$STOP" > "$2"
+        }
+        """
+        for outcome, dry, count, repeat in (
+            ("pending_work_request", "false", 12, True),
+            ("out_of_capacity", "false", 12, True),
+            ("running", "false", 1, False),
+            ("already_running", "false", 1, False),
+            ("pending_work_request", "true", 1, False),
+        ):
+            with self.subTest(outcome=outcome, dry=dry), tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / "outputs"
+                env = dict(PATH="/usr/bin:/bin", RUNNER_TEMP=tmp, GITHUB_WORKSPACE=tmp,
+                           GITHUB_EVENT_NAME="workflow_dispatch", RETRY_WINDOW="true",
+                           NEXT_CHECK="1000000000", INPUT_RESET_STATE="false",
+                           DEPLOY_ENABLED="true", FREE_TIER_CONFIRMED="true",
+                           INPUT_DRY_RUN=dry, VERIFY_INTERVAL="false",
+                           GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=tmp + "/summary",
+                           MOCK=outcome, STOP=str(outcome.endswith("running")).lower())
+                proc = subprocess.run(["bash", "-c", stub + script], env=env, cwd=tmp,
+                                      capture_output=True, text=True, timeout=10)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(proc.stdout.count("finished:"), count)
+                self.assertEqual(proc.stdout.count("pause "), count - 1)
+                self.assertEqual("keep_waiting=true" in output.read_text(), repeat)
+                self.assertEqual("next_check=" in output.read_text(), repeat)
+
     def test_all_external_actions_pinned_to_40_char_shas(self):
         for wf_path in (ROOT / ".github/workflows").glob("*.yml"):
             data = load_yaml(wf_path)
