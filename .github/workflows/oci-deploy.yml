@@ -14,6 +14,10 @@ on:
         description: "Verify two automatic 5-minute intervals in dry-run only"
         type: boolean
         default: false
+      retry_window:
+        description: "Start a guarded 12-check live window (requires dry-run OFF and both activation flags)"
+        type: boolean
+        default: false
       reset_state:
         description: "Manually reset persistent lock (only when no active VM exists)"
         required: false
@@ -78,6 +82,7 @@ jobs:
       - name: Check OCI every five minutes while waiting
         id: run_deploy
         env:
+          RETRY_WINDOW: ${{ inputs.retry_window }}
           VERIFY_INTERVAL: ${{ inputs.verify_interval }}
           INPUT_DRY_RUN: ${{ inputs.dry_run }}
           INPUT_RESET_STATE: ${{ inputs.reset_state }}
@@ -92,7 +97,7 @@ jobs:
             ARGS+=(--reset-state --confirm-reset "${INPUT_CONFIRM_RESET}")
           fi
           checks=1
-          if [[ "$GITHUB_EVENT_NAME" == schedule && "$DEPLOY_ENABLED" == true && "$FREE_TIER_CONFIRMED" == true ]]; then
+          if [[ ( "$GITHUB_EVENT_NAME" == schedule || ( "$RETRY_WINDOW" == true && "$INPUT_DRY_RUN" == false && "$INPUT_RESET_STATE" != true ) ) && "$DEPLOY_ENABLED" == true && "$FREE_TIER_CONFIRMED" == true ]]; then
             checks=12
           elif [[ "$INPUT_DRY_RUN" == true && "$INPUT_RESET_STATE" != true && "$VERIFY_INTERVAL" == true ]]; then
             checks=3
